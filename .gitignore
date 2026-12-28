@@ -1,0 +1,8 @@
+.secret_key
+output/
+demo_output/
+demo_data/
+*.csv
+*.zip
+*.duckdb
+__pycache__/
