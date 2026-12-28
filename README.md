@@ -1,28 +1,65 @@
 # Mini Clinical Data Platform
 
-Turns four raw patient CSV files into one clean, private DuckDB file that can only be queried as counts.
+Four raw patient CSV files go in. One clean, private database comes out, and it only answers with counts.
 
-## Setup
+Built for Dumroo Hackathon 2026, Problem 3. All patient data is synthetic.
+
+## The answer
+
+> How many patients aged 18 or over when they started metformin, with type 2 diabetes,
+> had at least one HbA1c above 5.7% after their first metformin date?
+
+**66**, confirmed by a second script that reads the raw files directly.
+
+## How it works
+
+    4 CSV files -> clean -> hide identity -> DuckDB -> count-only API
+
+## Quick start
+
     pip install -r requirements.txt
-
-## Run
     python run.py --data path/to/coherent-clinical-data-csv
 
-This writes `output/clean.duckdb`, `output/report.json` (rows removed and changed, with reasons)
-and `output/rejected_rows.csv` (table, line number, reason), then prints the research answer.
+This creates the `output` folder:
+
+| File | What is inside |
+|---|---|
+| `clean.duckdb` | Cleaned, de-identified data |
+| `report.json` | Rows removed and changed, with reasons |
+| `rejected_rows.csv` | Table, line number and reason for each removed row |
 
 ## Query API
+
     python serve.py
-    http://127.0.0.1:8000/research-question
-    http://127.0.0.1:8000/count?diagnosis=44054006&drug=metformin
-    http://127.0.0.1:8000/count?lab=4548-4&op=gt&value=5.7
+
+| Try this | It returns |
+|---|---|
+| `http://127.0.0.1:8000/research-question` | The research answer |
+| `http://127.0.0.1:8000/count?diagnosis=44054006&drug=metformin` | Patients with both |
+| `http://127.0.0.1:8000/count?lab=4548-4&op=gt&value=5.7` | Patients by lab value |
+
+## Privacy
+
+- Names, addresses and ID numbers are never stored.
+- Patient IDs become keyed hashes that match across all four files.
+- Each patient's dates move by one fixed shift, and age 18+ stays the same.
+- Counts under 10 are refused, including when fewer than 10 patients are left outside the group.
+- A leak check fails the run if a raw ID or name appears in the database.
 
 ## Checks
-    python demo.py                 # bad input tests on made-up data
-    python tests.py                # date shift keeps age 18+ for every birth date
-    python verify.py --data <folder>   # answers the question straight from the raw files
 
-## Result on the given data
-66 patients. The pipeline and `verify.py` agree.
+    python demo.py                      # bad inputs on made-up data
+    python tests.py                     # date shift keeps age 18+ for every birth date
+    python verify.py --data <folder>    # second answer from the raw files
+
+## Project layout
+
+    pipeline/build.py       load and clean
+    pipeline/privacy.py     new IDs and date shift
+    pipeline/query.py       count-only queries
+    pipeline/leakcheck.py   privacy test
+    run.py  serve.py  demo.py  tests.py  verify.py
+
+Design choices, limits and the AI log are in [DESIGN.md](DESIGN.md).
 
 The data is not included. `.secret_key` is created on the first run; do not commit or share it.
