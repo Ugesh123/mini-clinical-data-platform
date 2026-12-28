@@ -40,7 +40,7 @@ This is not coded.
   2. The first unit rule threw away 14,680 rows, mostly valid kidney function results.
   3. It first dropped all text results, including common ones like smoking status.
 - What was changed: wider shift range with a fallback, a unified unit table, and the 10-patient rule for text.
-- My own changes and rejections: ## My own changes and rejections
+## My own changes and rejections
 - Kept the brief's research question (metformin, type 2 diabetes, HbA1c). Outside AI advice
   suggested a readmission or length-of-stay question, but that is not what was asked.
 - Kept the refusal limit at under 10, not the suggested under 5. The brief requires 10,
