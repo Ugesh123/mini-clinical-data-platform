@@ -11,7 +11,11 @@ ap.add_argument("--out", default="output")
 a = ap.parse_args()
 report = build(a.data, a.out)
 print(json.dumps(report, indent=2))
-leaks = leak_check(a.data, a.out)
+try:
+    leaks = leak_check(a.data, a.out)
+except BaseException:
+    (Path(a.out) / "clean.duckdb").unlink()  # unchecked output is not kept
+    raise
 print("Leak check:", "PASS" if not leaks else f"REVIEW these columns: {leaks}")
 if not leaks:
     print("Research question:", research_question(Path(a.out) / "clean.duckdb"))

@@ -47,6 +47,9 @@ def parse_date(text):
     return d if date(1880, 1, 1) <= d <= date.today() else None
 
 
+CODE_FORMAT = re.compile(r"[A-Za-z0-9-]{1,20}")  # stops free text hiding in a code
+
+
 def generic_drugs(description):
     """'24 HR Metformin hydrochloride 500 MG ... [Brand]' -> ['metformin']"""
     text = re.sub(r"\[.*?\]|\{|\}", " ", description.lower())
@@ -57,7 +60,9 @@ def generic_drugs(description):
     for part in text.split(" / "):
         part = re.sub(r"^\W*(\d+(\.\d+)?\s*(hr|day|ml|mg|actuat)\s+)+", "", part.strip())
         part = re.split(r"\s\d", part)[0]
-        part = re.sub(r"\b(hydrochloride|hydrocholoride|hcl|sulfate|maleate|"
+        # "sulfate" is part of the name for mineral salts, not just a salt form
+        part = re.sub(r"(?<!ferrous )(?<!magnesium )(?<!zinc )\bsulfate\b", "", part)
+        part = re.sub(r"\b(hydrochloride|hydrocholoride|hcl|maleate|"
                       r"tartrate|succinate|besylate|oral|tablet|capsule|injection|solution)\b", "", part)
         part = " ".join(part.split()).strip(" ,-")
         if part and part != "inert ingredients":
@@ -149,6 +154,8 @@ def build(data_dir, out_dir, key_file=".secret_key"):
                 log.reject(table, line, "unknown patient"); continue
             if not r["code"]:
                 log.reject(table, line, "blank code"); continue
+            if not CODE_FORMAT.fullmatch(r["code"]):
+                log.reject(table, line, "code is not a valid code"); continue
             day = parse_date(r[date_col])
             if not day:
                 log.reject(table, line, "blank or impossible date"); continue

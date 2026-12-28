@@ -10,7 +10,7 @@ folder = Path(ap.parse_args().data)
 
 
 def rows(name):
-    with open(folder / f"{name}.csv", newline="", encoding="utf-8") as f:
+    with open(folder / f"{name}.csv", newline="", encoding="utf-8-sig", errors="replace") as f:
         for r in csv.DictReader(f):
             yield {k.upper(): (v or "").strip() for k, v in r.items() if k}
 

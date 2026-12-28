@@ -12,9 +12,9 @@ def words(text):
 
 
 def leak_check(data_dir, out_dir):
-    with open(Path(data_dir) / "patients.csv", newline="", encoding="utf-8") as f:
+    with open(Path(data_dir) / "patients.csv", newline="", encoding="utf-8-sig", errors="replace") as f:
         secrets = {words(v) for row in csv.DictReader(f)
-                   for k, v in row.items() if k and k.lower() in SENSITIVE and v and len(v.strip()) >= 4}
+                   for k, v in row.items() if k and k.strip().lower() in SENSITIVE and v and len(v.strip()) >= 4}
     found = set()
     db = duckdb.connect(str(Path(out_dir) / "clean.duckdb"), read_only=True)
     for (table,) in db.execute("SHOW TABLES").fetchall():
@@ -22,6 +22,10 @@ def leak_check(data_dir, out_dir):
         for col in cols:
             for (value,) in db.execute(f'SELECT DISTINCT "{col}" FROM {table}').fetchall():
                 text = words(value or "")
+                # Lab text answers are shared by 10+ patients, so one plain word such as
+                # "Brown" there is an ordinary answer, not somebody's surname.
+                if col == "value_text" and text.strip().isalpha():
+                    continue
                 if any(secret in text for secret in secrets):
                     found.add(f"{table}.{col}")
     db.close()

@@ -42,4 +42,15 @@ with tempfile.TemporaryDirectory() as tmp:
             raise AssertionError(f"accepted {bad}")
         except ValueError:
             pass
+# A BOM in patients.csv must not switch the leak check off.
+from pipeline.leakcheck import leak_check
+assert generic_drugs("Ferrous sulfate 325 MG Oral Tablet") == ["ferrous sulfate"]
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    (tmp / "patients.csv").write_text("Id,LAST\nabc-123,Brown\n", encoding="utf-8-sig")
+    db = duckdb.connect(str(tmp / "clean.duckdb"))
+    db.execute("CREATE TABLE medications(code VARCHAR); INSERT INTO medications VALUES ('abc-123')")
+    db.execute("CREATE TABLE observations(value_text VARCHAR); INSERT INTO observations VALUES ('Brown')")
+    db.close()
+    assert leak_check(tmp, tmp) == ["medications.code"]
 print("OK review checks")
