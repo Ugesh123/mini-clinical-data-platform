@@ -44,7 +44,9 @@ This creates the `output` folder:
 - Patient IDs become keyed hashes that match across all four files.
 - Each patient's dates move by one fixed shift, and age 18+ stays the same.
 - Counts under 10 are refused, including when fewer than 10 patients are left outside the group.
-- A leak check fails the run if a raw ID or name appears in the database.
+- Free-text descriptions of diagnoses and labs are not stored.
+- A leak check searches the database text for raw names, addresses and ID numbers,
+  and deletes the file if it finds one. It is a safety net, not a proof.
 
 ## Checks
 

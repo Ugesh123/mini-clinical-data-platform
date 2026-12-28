@@ -16,7 +16,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         try:
             if url.path == "/count":
-                code, body = 200, count_patients(a.db, **dict(parse_qsl(url.query)))
+                code, body = 200, count_patients(a.db, **dict(parse_qsl(url.query, keep_blank_values=True)))
             elif url.path == "/research-question":
                 code, body = 200, research_question(a.db)
             else:

@@ -1,5 +1,5 @@
 """Ingest four CSV files, clean, de-identify, and write one DuckDB file."""
-import hashlib, json, re, shutil, tempfile
+import csv, hashlib, json, re
 from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,26 +11,25 @@ from .privacy import load_key, pseudonym, shift_days, adult_from
 # Only these columns are ever read into the clean store (allow-list).
 NEEDED = {
     "patients": ["id", "birthdate", "deathdate", "gender"],
-    "conditions": ["patient", "start", "stop", "code", "description"],
+    "conditions": ["patient", "start", "stop", "code"],
     "medications": ["patient", "start", "stop", "code", "description"],
-    "observations": ["patient", "date", "code", "description", "value", "units"],
+    "observations": ["patient", "date", "code", "value", "units"],
 }
 HBA1C = "4548-4"
 # (LOINC code, incoming unit) -> (standard unit, converter)
 CONVERSIONS = {
     (HBA1C, "mmol/mol"): ("%", lambda v: round(0.09148 * v + 2.152, 2)),
+    ("10834-0", "g/L"): ("g/dL", lambda v: round(v / 10, 2)),
     ("2339-0", "mmol/L"): ("mg/dL", lambda v: round(v * 18.016, 2)),
     ("29463-7", "[lb_av]"): ("kg", lambda v: round(v * 0.45359237, 2)),
     ("8302-2", "[in_i]"): ("cm", lambda v: round(v * 2.54, 2)),
 }
-STANDARD_UNIT = {HBA1C: "%", "2339-0": "mg/dL", "29463-7": "kg", "8302-2": "cm"}
+STANDARD_UNIT = {HBA1C: "%", "10834-0": "g/dL", "2339-0": "mg/dL", "29463-7": "kg", "8302-2": "cm"}
 PLAUSIBLE = {HBA1C: (2.0, 25.0)}
 # Same unit written two ways in this data set. Only the label changes, not the number.
 SAME_UNIT = {
     ("1742-6", "[iU]/L"): "U/L", ("1920-8", "[iU]/L"): "U/L", ("6768-6", "[iU]/L"): "U/L",
     ("33914-3", "mL/min"): "mL/min/{1.73_m2}",
-    # Globulin is mostly labelled g/L but the numbers (2 to 3.5) are g/dL values.
-    ("10834-0", "g/L"): "g/dL",
 }
 # A text answer is kept only if at least this many patients share it.
 MIN_TEXT_PATIENTS = 10
@@ -52,6 +51,8 @@ def generic_drugs(description):
     """'24 HR Metformin hydrochloride 500 MG ... [Brand]' -> ['metformin']"""
     text = re.sub(r"\[.*?\]|\{|\}", " ", description.lower())
     text = re.sub(r"abuse-deterrent|nda\d+", " ", text)
+    if re.search(r"\d+\s*\(", text):  # packs: "{28 (drug ...) } Pack"
+        text = re.sub(r"\d+\s*\(|\)(?=\s*(/|$))", " ", text)
     names = []
     for part in text.split(" / "):
         part = re.sub(r"^\W*(\d+(\.\d+)?\s*(hr|day|ml|mg|actuat)\s+)+", "", part.strip())
@@ -59,28 +60,31 @@ def generic_drugs(description):
         part = re.sub(r"\b(hydrochloride|hydrocholoride|hcl|sulfate|maleate|"
                       r"tartrate|succinate|besylate|oral|tablet|capsule|injection|solution)\b", "", part)
         part = " ".join(part.split()).strip(" ,-")
-        if part:
+        if part and part != "inert ingredients":
             names.append(part)
     return names or [description.lower().strip()]
 
 
-def read_rows(con, folder, name):
+def read_rows(folder, name, log, totals):
     """Yield (line_number, full_raw_row, needed_fields). Everything is read as text."""
     path = Path(folder) / f"{name}.csv"
     if not path.exists():
         raise SystemExit(f"Missing file: {name}.csv in the data folder")
-    cur = con.execute("SELECT * FROM read_csv(?, header=true, all_varchar=true, "
-                      "delim=',', quote='\"', escape='\"', null_padding=true, parallel=false)", [str(path)])
-    header = [c[0].strip().lower() for c in cur.description]
-    missing = [c for c in NEEDED[name] if c not in header]
-    if missing:
-        raise SystemExit(f"{name}.csv is missing columns: {missing}")
-    idx = {c: header.index(c) for c in NEEDED[name]}
-    line = 1
-    while batch := cur.fetchmany(50000):
-        for row in batch:
-            line += 1
-            yield line, row, {c: (row[i] or "").strip() for c, i in idx.items()}
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
+        reader = csv.reader(f)
+        header = [c.strip().lower() for c in next(reader, [])]
+        missing = [c for c in NEEDED[name] if c not in header]
+        if missing:
+            raise SystemExit(f"{name}.csv is missing columns: {missing}")
+        idx = {c: header.index(c) for c in NEEDED[name]}
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != len(header):
+                totals[name] += 1
+                log.reject(name, reader.line_num, "wrong number of fields")
+                continue
+            yield reader.line_num, tuple(row), {c: row[i].strip() for c, i in idx.items()}
 
 
 def fingerprint(row):
@@ -105,15 +109,12 @@ def build(data_dir, out_dir, key_file=".secret_key"):
     db_path = out / "clean.duckdb"
     db_path.unlink(missing_ok=True)
     key, log = load_key(key_file), Log()
-    tmp = tempfile.mkdtemp()
-    raw = duckdb.connect()  # in memory: raw data is never written to the output
-    raw.execute(f"SET temp_directory='{tmp}'")
     totals = Counter()
 
     # --- patients ---
     patients, seen = {}, set()
     out_patients = []
-    for line, row, r in read_rows(raw, data_dir, "patients"):
+    for line, row, r in read_rows(data_dir, "patients", log, totals):
         totals["patients"] += 1
         if row in seen:
             log.reject("patients", line, "exact duplicate row"); continue
@@ -138,7 +139,7 @@ def build(data_dir, out_dir, key_file=".secret_key"):
     def events(table, date_col):
         """Shared checks: duplicates, known patient, required fields, dates."""
         seen = set()
-        for line, row, r in read_rows(raw, data_dir, table):
+        for line, row, r in read_rows(data_dir, table, log, totals):
             totals[table] += 1
             mark = fingerprint(row)
             if mark in seen:
@@ -165,7 +166,7 @@ def build(data_dir, out_dir, key_file=".secret_key"):
             return None
         return stop + move
 
-    conditions = [(p, d + m, stop_date("conditions", r, d, m), r["code"], r["description"])
+    conditions = [(p, d + m, stop_date("conditions", r, d, m), r["code"])
                   for _, r, p, m, d in events("conditions", "start")]
 
     medications = []
@@ -186,20 +187,24 @@ def build(data_dir, out_dir, key_file=".secret_key"):
         try:
             value = float(text)
         except ValueError:
-            texts.append((line, p, d + m, code, r["description"], text))
+            texts.append((line, p, d + m, code, text))
             text_patients.setdefault((code, text), set()).add(p)
             continue
         if value != value or value in (float("inf"), float("-inf")):
             log.reject("observations", line, "not a finite number"); continue
+        # This data labels globulin g/L although numbers under 10 are g/dL values.
+        if code == "10834-0" and unit == "g/L" and value < 10:
+            unit = "g/dL"
+            log.changes[f"observations: {code} unit label unified to {unit}"] += 1
         if (code, unit) in SAME_UNIT:
             unit = SAME_UNIT[(code, unit)]
             log.changes[f"observations: {code} unit label unified to {unit}"] += 1
         unit_votes.setdefault(code, Counter())[unit] += 1
-        pending.append((line, p, d + m, code, r["description"], value, unit))
+        pending.append((line, p, d + m, code, value, unit))
 
     # Second pass: a test without a fixed standard uses its most common unit,
     # so one bad first row cannot decide the unit for everyone.
-    for line, p, day, code, name, value, unit in pending:
+    for line, p, day, code, value, unit in pending:
         standard = STANDARD_UNIT.get(code) or unit_votes[code].most_common(1)[0][0]
         if unit != standard:
             if (code, unit) not in CONVERSIONS:
@@ -210,14 +215,12 @@ def build(data_dir, out_dir, key_file=".secret_key"):
         low, high = PLAUSIBLE.get(code, (float("-inf"), float("inf")))
         if not low <= value <= high:
             log.reject("observations", line, "value outside plausible range"); continue
-        observations.append((p, day, code, name, value, unit, None))
+        observations.append((p, day, code, value, unit, None))
 
-    for line, p, day, code, name, text in texts:
+    for line, p, day, code, text in texts:
         if len(text_patients[(code, text)]) < MIN_TEXT_PATIENTS:
             log.reject("observations", line, "rare text answer (could identify someone)"); continue
-        observations.append((p, day, code, name, None, None, text))
-
-    raw.close(); shutil.rmtree(tmp, ignore_errors=True)
+        observations.append((p, day, code, None, None, text))
 
     db = duckdb.connect(str(db_path))
     import pandas as pd
@@ -230,12 +233,12 @@ def build(data_dir, out_dir, key_file=".secret_key"):
             db.unregister("frame")
     load("patients", "pid VARCHAR PRIMARY KEY, birth DATE, death DATE, adult_from DATE, gender VARCHAR",
          out_patients, ["pid", "birth", "death", "adult_from", "gender"])
-    load("conditions", "pid VARCHAR, start DATE, stop DATE, code VARCHAR, name VARCHAR",
-         conditions, ["pid", "start", "stop", "code", "name"])
+    load("conditions", "pid VARCHAR, start DATE, stop DATE, code VARCHAR",
+         conditions, ["pid", "start", "stop", "code"])
     load("medications", "pid VARCHAR, start DATE, stop DATE, code VARCHAR, drug VARCHAR",
          medications, ["pid", "start", "stop", "code", "drug"])
-    load("observations", "pid VARCHAR, day DATE, code VARCHAR, name VARCHAR, value DOUBLE, unit VARCHAR, value_text VARCHAR",
-         observations, ["pid", "day", "code", "name", "value", "unit", "value_text"])
+    load("observations", "pid VARCHAR, day DATE, code VARCHAR, value DOUBLE, unit VARCHAR, value_text VARCHAR",
+         observations, ["pid", "day", "code", "value", "unit", "value_text"])
     db.close()
 
     removed = {t: sum(n for (tt, _), n in log.counts.items() if tt == t) for t in NEEDED}

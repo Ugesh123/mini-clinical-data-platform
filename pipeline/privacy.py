@@ -33,7 +33,7 @@ def adult_from(birth):
 
 
 def shift_days(key, patient_id, birth):
-    """One offset per patient, 1 to 1461 days (one leap cycle).
+    """One offset per patient, 30 to 1461 days (about one leap cycle).
 
     Leap years mean a plain day shift can move the 18th birthday by one day.
     We only accept an offset that keeps it exactly in place, so age 18+ never changes.
@@ -42,7 +42,7 @@ def shift_days(key, patient_id, birth):
     # skipped leap year 1900) have no safe past offset, so they shift forward instead.
     for sign in (-1, 1):
         for attempt in range(1000):
-            n = sign * (int(_digest(key, f"shift:{patient_id}:{attempt}"), 16) % 1461 + 1)
+            n = sign * (int(_digest(key, f"shift:{patient_id}:{attempt}"), 16) % 1432 + 30)
             if adult_from(birth + timedelta(days=n)) == adult_from(birth) + timedelta(days=n):
                 return n
     raise RuntimeError("no safe date shift found")

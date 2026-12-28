@@ -14,10 +14,14 @@ def safe(count, total):
     return {"refused": False, "count": count}
 
 
-def count_patients(db_path, **filters):
+def count_patients(db_path, /, **filters):
     unknown = set(filters) - ALLOWED
     if unknown:
         raise ValueError(f"unsupported filter: {sorted(unknown)}")
+    if any(str(v).strip() == "" for v in filters.values()):
+        raise ValueError("filters cannot be blank")
+    if ("op" in filters or "value" in filters) and "lab" not in filters:
+        raise ValueError("op and value need lab")
     where, args = [], []
     if "diagnosis" in filters:
         where.append("pid IN (SELECT pid FROM conditions WHERE code = ?)")

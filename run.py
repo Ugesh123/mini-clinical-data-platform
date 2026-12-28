@@ -13,6 +13,8 @@ report = build(a.data, a.out)
 print(json.dumps(report, indent=2))
 leaks = leak_check(a.data, a.out)
 print("Leak check:", "PASS" if not leaks else f"REVIEW these columns: {leaks}")
-print("Research question:", research_question(Path(a.out) / "clean.duckdb"))
-if leaks:
+if not leaks:
+    print("Research question:", research_question(Path(a.out) / "clean.duckdb"))
+else:
+    (Path(a.out) / "clean.duckdb").unlink()  # never leave a leaking file behind
     raise SystemExit(1)
